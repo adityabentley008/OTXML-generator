@@ -70,13 +70,19 @@ export interface Node {
 
 export interface Member extends SourceMetadata {
     id: string;
-    sourceKind?: "pole";
+    sourceKind?: "pole" | "mount";
     startNodeId: string;
     endNodeId: string;
     sectionId?: string;
     betaAngleDegrees?: number;
     label: string;
     tag?: string;
+    memberType?: string;
+    typeOfMember?: string;
+    windDescription?: string;
+    sectionName?: string;
+    sectionProfile?: string;
+    materialName?: string;
     materialId?: string;
     materialAssignmentSource?: "exported" | "assumed";
     startRelease?: string;
@@ -139,6 +145,31 @@ export interface Pole extends SourceMetadata {
     extractionIssues?: string[];
 }
 
+export interface Mount extends SourceMetadata {
+    id: string;
+    label: string;
+    sourceIfcId: string;
+    sourceElementId?: string;
+    radCenterIfcId?: string;
+    name?: string;
+    type?: string;
+    elevation?: number;
+    manufacturer?: string;
+    modelName?: string;
+    location?: string;
+    azimuth?: number;
+    absoluteAzimuth?: number;
+    height?: number;
+    width?: number;
+    standoff?: number;
+    weight?: number;
+    classification?: string;
+    numberOfFaces?: number;
+    faceRotation?: number;
+    operator?: string;
+    members: string[];
+}
+
 export interface Unit { unit: string; basis?: string; }
 export interface Material {
     id: string;
@@ -156,12 +187,14 @@ export interface CommonData {
         sectionDimensions: Unit;
         panelWeight?: Unit;
         poleDimensions?: Unit;
+        mountDimensions?: Unit;
     };
     coordinateSystem: { upAxis: "Y"; basis?: string };
     projectData: ProjectData;
     towerInformation: TowerInformation;
     panels?: Panel[];
     poles?: Pole[];
+    mounts?: Mount[];
     nodes: Node[];
     members: Member[];
     sections: Section[];

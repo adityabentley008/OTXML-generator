@@ -61,7 +61,7 @@ or top-level element order. It always emits the connector-compatible layout.
 When source attributes are absent, source-only fields cannot be reconstructed.
 
 For IFC-derived `1.1-draft`, panel `memberGroups` with `type: "PlanBracing"`
-are serialized under `PlanBracingDetails`. Members without `sectionId` use
+are serialized under `PlanBracingDetails`. SST tower members without `sectionId` use
 `SectionID="1"` with a warning, and section `1` must already exist in the
 input. Explicit assignments must reference existing sections and are never
 replaced. The fallback is not a recovered engineering assignment.
@@ -112,12 +112,30 @@ the resulting iModel matches the source**. In particular, orientation can
 affect the connector's solid/hollow pole choice. Confirm the schema and units
 before relying on rendered or engineering results.
 
+### Mounts
+
+Common X `1.1-draft` mounts are supported for SST and monopole towers. Each
+mount refers to the shared `members` and `nodes` collections. The generator
+writes `MountProperties`, `Mounts`, and the referenced `MountNodes`; source
+rad centers are linked when their elevations can be recovered. An unavailable
+rad center is omitted with a warning. Mount types are passed through as
+provided, including platform, standoff, sector frame, and T-arm types.
+
+Mount dimensions with `unit: "unknown"` are written unchanged with a warning;
+confirm their units before use. Explicit member `sectionId` values must refer
+to existing sections. Missing mount section IDs and beta angles are omitted,
+never defaulted. The generator warns when mount section IDs are missing:
+**the connector needs valid section assignments to render these members and
+may fail without them**. XSD-valid OTXML alone does not guarantee a usable
+iModel. Source profile labels and other unmapped details remain in Common X;
+the generator does not calculate or invent mount section geometry.
+
 ### Support groups
 
 Support output is temporarily disabled while its schema is being discussed.
 In `1.1-draft`, `Support` and `Supports` member groups (including descendants)
 may remain in Common X. Their members are ignored with a warning and nodes
-used exclusively by those members are omitted. Nodes shared with tower members
+used exclusively by those members are omitted. Nodes shared with tower or mount members
 are preserved. No support XML tags are generated, no support-specific fields
 or section-1 fallback are required, and the input JSON is not modified.
 Other unused nodes, sections and materials retain their existing behavior.

@@ -15,7 +15,10 @@ export function generateOtxml(data: unknown, options: { pythonExecutable?: strin
     const xml = serialize(data, warnings);
     validateOtxml(xml, options.pythonExecutable, monopole ? "monopole" : "sst");
     const ignoredSupports = new Set(supportMembers(data).map((member) => member.id));
-    const defaults = data.members.filter((member) => !ignoredSupports.has(member.id) && member.sectionId === undefined).length;
+    const mountIds = new Set((data.mounts || []).reduce<string[]>((all, mount) => all.concat(mount.members), []));
+    const mountMissing = data.members.filter((member) => mountIds.has(member.id) && member.sectionId === undefined).length;
+    if (mountMissing) warnings.push(`${mountMissing} mount members have no SectionID; it was omitted. The connector needs valid section assignments to render these members.`);
+    const defaults = data.members.filter((member) => !ignoredSupports.has(member.id) && !mountIds.has(member.id) && member.sectionId === undefined).length;
     if (defaults && monopole) warnings.push(`${defaults} pole members have no section assignment; SectionID was omitted rather than invented.`);
     if (defaults && !monopole) warnings.push(`Used default SectionID="${DEFAULT_SECTION_ID}" for ${defaults} members with no section assignment; these are not recovered sections.`);
     if (!monopole && data.panels!.length !== data.towerInformation.declaredPanelCount) {

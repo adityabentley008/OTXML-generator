@@ -130,7 +130,7 @@ function poleProperty(pole: Pole): Element {
     return element("PoleProperty", mapped(undefined, values));
 }
 
-function monopoleRadCenters(data: CommonData, warnings: string[]): Element[] {
+function radCenters(data: CommonData, warnings: string[]): Element[] {
     const result: Element[] = [];
     const seen = new Set<string>();
     const visit = (groups: MemberGroup[] | undefined): void => {
@@ -167,6 +167,55 @@ function monopoleRadCenters(data: CommonData, warnings: string[]): Element[] {
     return result;
 }
 
+function mountElements(data: CommonData, radCenterElements: Element[], warnings: string[]): Element[] {
+    const mounts = data.mounts || [];
+    if (!mounts.length) return [];
+    const members = new Map(data.members.map((member): [string, Member] => [member.id, member]));
+    const radIds = new Set(radCenterElements.map((rad) => rad.attributes!.ID));
+    const nodeIds = new Set<string>();
+    let missingRadCenters = 0;
+    let omittedDetails = false;
+    const properties = mounts.map((mount) => {
+        const values: Record<string, AttributeValue> = { ID: mount.id, Label: mount.label, ComponentName: "Mount" };
+        for (const [key, value] of Object.entries({
+            Name: mount.name, Type: mount.type, Elevation: mount.elevation, Manufacturer: mount.manufacturer,
+            ModelName: mount.modelName, Location: mount.location, Azimuth: mount.azimuth,
+            AbsoluteAzimuth: mount.absoluteAzimuth, Height: mount.height, Width: mount.width,
+            Standoff: mount.standoff, Weight: mount.weight, Classification: mount.classification,
+            NumberOfFaces: mount.numberOfFaces, FaceRotation: mount.faceRotation,
+            Operator: mount.operator, SourceAppElementId: mount.sourceElementId,
+        })) if (value !== undefined) values[key] = value;
+        if (mount.radCenterIfcId !== undefined) {
+            if (radIds.has(mount.radCenterIfcId)) values.RadCenterID = mount.radCenterIfcId;
+            else missingRadCenters++;
+        }
+        return element("MountProperty", mapped(undefined, values));
+    });
+    const mountList = mounts.map((mount) => element("Mount", { ID: mount.id }, mount.members.map((id) => {
+        const member = members.get(id)!;
+        nodeIds.add(member.startNodeId);
+        nodeIds.add(member.endNodeId);
+        const values: Record<string, AttributeValue> = {
+            ID: member.id, RefID: mount.id, MountPropertyID: mount.id,
+            StartNodeID: member.startNodeId, EndNodeID: member.endNodeId, Label: member.label,
+        };
+        for (const [key, value] of Object.entries({
+            SectionID: member.sectionId, betaAngle: member.betaAngleDegrees, Type: member.memberType,
+            TypeOfMember: member.typeOfMember, WindDescription: member.windDescription,
+            SectionName: member.sectionName, MaterialName: member.materialName,
+            SourceAppElementId: member.sourceElementId,
+        })) if (value !== undefined) values[key] = value;
+        if (member.sectionProfile !== undefined || member.materialId !== undefined || member.startRelease !== undefined ||
+            member.endRelease !== undefined || member.tag !== undefined || member.sourceAttributes !== undefined) omittedDetails = true;
+        return element("MountMember", mapped(undefined, values));
+    })));
+    if (missingRadCenters) warnings.push(`${missingRadCenters} mounts reference rad centers that were not written; their RadCenterID was omitted.`);
+    if (omittedDetails) warnings.push("Some mount member profile labels, assignments, releases, tags or source attributes cannot be represented in MountMember and remain in Common X.");
+    const mountNodes = data.nodes.filter((node) => nodeIds.has(node.id))
+        .map((node) => element("MountNode", mapped(undefined, { ID: node.id, X: node.x, Y: node.y, Z: node.z })));
+    return [element("MountProperties", {}, properties), element("Mounts", {}, mountList), element("MountNodes", {}, mountNodes)];
+}
+
 function serializeMonopole(data: CommonData, warnings: string[]): string {
     const members = new Map(data.members.map((member): [string, Member] => [member.id, member]));
     const poles = data.poles!;
@@ -186,7 +235,7 @@ function serializeMonopole(data: CommonData, warnings: string[]): string {
     const sections = data.sections.map((section) => element("Section", mapped(undefined, {
         ID: section.id, Name: section.shape, ...section.dimensions,
     })));
-    const radCenters = monopoleRadCenters(data, warnings);
+    const radCenterElements = radCenters(data, warnings);
     if (poles.some((pole) => pole.sectionProfile !== undefined)) warnings.push("Pole section profile labels cannot be represented by monopole.xsd and remain in Common X.");
     if (poles.some((pole) => pole.members.length > 1)) warnings.push("The connector may use only the first physical member of each pole; verify multi-member poles before use.");
     if (data.towerInformation.orientation !== undefined || data.towerInformation.otxmlAngle !== undefined || data.towerInformation.towerShape !== undefined) {
@@ -204,7 +253,8 @@ function serializeMonopole(data: CommonData, warnings: string[]): string {
     return documentXml([
         monopoleProject(data), monopoleTower(data), element("Nodes", {}, nodes),
         element("PoleProperties", {}, poles.map(poleProperty)), ...poleElements,
-        ...(radCenters.length ? [element("RadCenterProperties", {}, radCenters)] : []),
+        ...(radCenterElements.length ? [element("RadCenterProperties", {}, radCenterElements)] : []),
+        ...mountElements(data, radCenterElements, warnings),
         ...(sections.length ? [element("Sections", {}, sections)] : []),
     ]);
 }
@@ -235,7 +285,10 @@ export function serialize(data: CommonData, warnings: string[] = []): string {
     const nodeTable = element("Nodes", {}, nodes);
     const sectionTable = element("Sections", {}, sections);
     const materialTable = materials.length ? [element("Materials", {}, materials)] : [];
-    const elements = [sectionTable, ...materialTable, nodeTable, panelProperties, ...panels, projectElement, towerElement];
+    const radCenterElements = data.mounts?.length ? radCenters(data, warnings) : [];
+    const elements = [sectionTable, ...materialTable, nodeTable, panelProperties, ...panels, projectElement, towerElement,
+        ...(radCenterElements.length ? [element("RadCenterProperties", {}, radCenterElements)] : []),
+        ...mountElements(data, radCenterElements, warnings)];
     return documentXml(elements);
 }
 

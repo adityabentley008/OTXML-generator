@@ -49,6 +49,119 @@ function monopoleSample() {
     };
 }
 
+function mountSample(monopole = false) {
+    const data = monopole ? monopoleSample() : sample();
+    data.schemaVersion = "1.1-draft";
+    data.units.mountDimensions = { unit: "unknown" };
+    if (!monopole) data.towerInformation.memberGroups = [{
+        id: "rad1", type: "RadCenter", label: "Rad", members: [],
+        sourceAttributes: { Elevation: "94.55", Operator: "operator" },
+    }];
+    const shared = data.nodes[0].id;
+    data.nodes.push({ id: "mount-node", x: 1.25, y: 2.5, z: -3 });
+    data.mounts = [
+        { id: "mount1", label: "Platform", sourceIfcId: "100", radCenterIfcId: "rad1",
+            name: "Platform 1", type: "LowProfilePlatform", elevation: 94.5, manufacturer: "maker",
+            modelName: "model", location: "FaceA", azimuth: 30, absoluteAzimuth: 40, height: 2, width: 3,
+            standoff: 4, weight: 5, classification: "class", numberOfFaces: 3, faceRotation: 10,
+            operator: "carrier", sourceElementId: "mount-source", members: ["mount-member-1"],
+            propertySets: [{ name: "source", properties: [{ name: "p", type: "IFCPROPERTYSINGLEVALUE", value: "v" }] }] },
+        { id: "mount2", label: "T-arm", sourceIfcId: "200", type: "T-Arm", members: ["mount-member-2"] },
+    ];
+    data.members.push(
+        { id: "mount-member-1", sourceKind: "mount", label: "M1", startNodeId: shared, endNodeId: "mount-node",
+            betaAngleDegrees: 0, memberType: "Redundant", typeOfMember: "Brace", windDescription: "wind",
+            sectionName: "FB", sectionProfile: "FlatBar", materialName: "A36", sourceElementId: "member-source" },
+        { id: "mount-member-2", sourceKind: "mount", label: "M2", startNodeId: "mount-node", endNodeId: shared },
+    );
+    if (monopole) data.sections.push({ id: "mount-section", shape: "HollowCircle", dimensions: { Radius: 1 } });
+    data.members[data.members.length - 1].sectionId = monopole ? "mount-section" : data.sections[0].id;
+    return data;
+}
+
+for (const monopole of [false, true]) test(`generates ${monopole ? "monopole" : "SST"} mount properties, members and shared nodes`, () => {
+    const data = mountSample(monopole);
+    const before = JSON.stringify(data);
+    const result = generateOtxml(data);
+    const tree = parse(result.xml);
+    assert.equal(JSON.stringify(data), before);
+    const properties = find(tree, "MountProperties").elements;
+    assert.equal(properties.length, 2);
+    assert.deepEqual(properties[0].attributes, {
+        ID: "mount1", Label: "Platform", ComponentName: "Mount", Name: "Platform 1", Type: "LowProfilePlatform",
+        Elevation: "94.5", Manufacturer: "maker", ModelName: "model", Location: "FaceA", Azimuth: "30",
+        AbsoluteAzimuth: "40", Height: "2", Width: "3", Standoff: "4", Weight: "5", Classification: "class",
+        NumberOfFaces: "3", FaceRotation: "10", Operator: "carrier", SourceAppElementId: "mount-source", RadCenterID: "rad1",
+    });
+    assert.equal(properties[1].attributes.Type, "T-Arm");
+    const mounts = find(tree, "Mounts").elements;
+    assert.deepEqual(mounts[0].elements[0].attributes, {
+        ID: "mount-member-1", RefID: "mount1", MountPropertyID: "mount1", StartNodeID: data.nodes[0].id,
+        EndNodeID: "mount-node", Label: "M1", betaAngle: "0", Type: "Redundant", TypeOfMember: "Brace",
+        WindDescription: "wind", SectionName: "FB", MaterialName: "A36", SourceAppElementId: "member-source",
+    });
+    assert.equal(mounts[1].elements[0].attributes.SectionID, data.members[data.members.length - 1].sectionId);
+    assert.equal(mounts[1].elements[0].attributes.betaAngle, undefined);
+    const mountNodes = find(tree, "MountNodes").elements;
+    assert.deepEqual(mountNodes.map((node) => node.attributes.ID), [data.nodes[0].id, "mount-node"]);
+    assert.deepEqual(mountNodes[1].attributes, { ID: "mount-node", X: "1.25", Y: "2.5", Z: "-3" });
+    assert(find(tree, "Nodes").elements.some((node) => node.attributes.ID === data.nodes[0].id));
+    assert(result.warnings.some((warning) => warning.includes("1 mount members have no SectionID") && warning.includes("connector")));
+    assert(result.warnings.some((warning) => warning.includes("Mount dimension units are unknown")));
+    if (!monopole) assert(!result.warnings.some((warning) => warning.includes("default SectionID")));
+    if (monopole) assert.deepEqual(tree.elements.map((entry) => entry.name),
+        ["ProjectData", "TowerInformation", "Nodes", "PoleProperties", "Pole", "RadCenterProperties",
+            "MountProperties", "Mounts", "MountNodes", "Sections"]);
+    delete data.mounts[0].propertySets;
+    assert.equal(generateOtxml(data).xml, result.xml);
+});
+
+test("validates mount identifiers, ownership, nodes, numeric values and section references", () => {
+    const cases = [
+        [(d) => { d.mounts[1].id = d.mounts[0].id; }, /Duplicate mounts ID/],
+        [(d) => { d.mounts[1].members.push("mount-member-1"); }, /Duplicate member reference/],
+        [(d) => { d.mounts[0].members = ["missing"]; }, /Missing referenced member/],
+        [(d) => { d.members.at(-2).endNodeId = "missing"; }, /missing node/],
+        [(d) => { d.members.at(-2).endNodeId = d.members.at(-2).startNodeId; }, /identical mount endpoints/],
+        [(d) => { d.members.at(-2).sectionId = "missing"; }, /missing section/],
+        [(d) => { d.members.at(-2).sourceKind = "pole"; }, /sourceKind does not match/],
+        [(d) => { d.members.at(-2).betaAngleDegrees = NaN; }, /betaAngleDegrees must be a finite number/],
+        [(d) => { d.mounts[0].height = Infinity; }, /height must be a finite number/],
+        [(d) => { d.nodes.at(-1).x = NaN; }, /x must be a finite number/],
+        [(d) => { d.units.mountDimensions.unit = "m"; }, /unit conversion/],
+        [(d) => { d.mounts[0].members = []; }, /sourceKind does not match|not referenced/],
+        [(d) => { d.mounts[0].members.push(d.panels[0].legs[0].members[0]); }, /Duplicate member reference/],
+    ];
+    for (const [mutate, error] of cases) {
+        const data = mountSample();
+        mutate(data);
+        assert.throws(() => generateOtxml(data), error);
+    }
+});
+
+test("omits dangling mount rad center IDs with a warning", () => {
+    const data = mountSample();
+    delete data.towerInformation.memberGroups[0].sourceAttributes.Elevation;
+    const result = generateOtxml(data);
+    assert.equal(find(parse(result.xml), "MountProperty").attributes.RadCenterID, undefined);
+    assert(result.warnings.some((warning) => warning.includes("RadCenterID was omitted")));
+});
+
+for (const owner of ["mount", "pole"]) test(`preserves mount nodes shared with disabled ${owner} supports`, () => {
+    const data = mountSample(true);
+    const group = { id: "support", type: "Support", label: "Support", members: ["support-member"] };
+    (owner === "mount" ? data.mounts[0] : data.poles[0]).memberGroups = [group];
+    data.nodes.push({ id: "support-only", x: 0, y: 0, z: 0 });
+    data.members.push({ id: "support-member", startNodeId: "mount-node", endNodeId: "support-only", label: "Support" });
+    const result = generateOtxml(data);
+    const tree = parse(result.xml);
+    const nodes = find(tree, "Nodes").elements.map((entry) => entry.attributes.ID);
+    assert(nodes.includes("mount-node"));
+    assert(!nodes.includes("support-only"));
+    assert(find(tree, "MountNodes").elements.some((node) => node.attributes.ID === "mount-node"));
+    assert(result.warnings.some((warning) => warning.includes("Ignored 1 support members")));
+});
+
 test("generates monopole properties, shared pole members and rad centers under the monopole XSD", () => {
     const data = monopoleSample();
     const before = JSON.stringify(data);
