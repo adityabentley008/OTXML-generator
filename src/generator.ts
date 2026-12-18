@@ -209,11 +209,60 @@ function mountElements(data: CommonData, radCenterElements: Element[], warnings:
             member.endRelease !== undefined || member.tag !== undefined || member.sourceAttributes !== undefined) omittedDetails = true;
         return element("MountMember", mapped(undefined, values));
     })));
+    for (const pipe of data.mountPipes || []) for (const id of pipe.members) {
+        const member = members.get(id)!;
+        nodeIds.add(member.startNodeId);
+        nodeIds.add(member.endNodeId);
+    }
     if (missingRadCenters) warnings.push(`${missingRadCenters} mounts reference rad centers that were not written; their RadCenterID was omitted.`);
     if (omittedDetails) warnings.push("Some mount member profile labels, assignments, releases, tags or source attributes cannot be represented in MountMember and remain in Common X.");
     const mountNodes = data.nodes.filter((node) => nodeIds.has(node.id))
         .map((node) => element("MountNode", mapped(undefined, { ID: node.id, X: node.x, Y: node.y, Z: node.z })));
     return [element("MountProperties", {}, properties), element("Mounts", {}, mountList), element("MountNodes", {}, mountNodes)];
+}
+
+function mountPipeElements(data: CommonData, warnings: string[]): Element[] {
+    const pipes = data.mountPipes || [];
+    if (!pipes.length) return [];
+    const members = new Map(data.members.map((member): [string, Member] => [member.id, member]));
+    const byMount = new Map<string, Element[]>();
+    let omittedDetails = false;
+    const properties = pipes.map((pipe) => {
+        const values: Record<string, AttributeValue> = {
+            ID: pipe.id, Label: pipe.label, ComponentName: "MountPipe", MountRefId: pipe.mountId,
+        };
+        for (const [key, value] of Object.entries({
+            Name: pipe.name, Manufacturer: pipe.manufacturer, ModelName: pipe.modelName, Location: pipe.location,
+            Type: pipe.type, Classification: pipe.classification, Allocation: pipe.allocation, LrOrdinalNumber: pipe.lrOrdinalNumber,
+            AntennaRefId: pipe.antennaRefId, AntennaNames: pipe.antennaNames, FaceRef: pipe.faceRef, Face: pipe.face,
+            AntennaOrientation: pipe.antennaOrientation, AdjacentForeignPipe: pipe.adjacentForeignPipe,
+            MaterialName: pipe.materialName, SourceAppElementId: pipe.sourceElementId, Elevation: pipe.elevation,
+            LateralOffset: pipe.lateralOffset, VerticalOffset: pipe.verticalOffset, HorizontalOffset: pipe.horizontalOffset,
+            TopElevation: pipe.topElevation, BottomElevation: pipe.bottomElevation, Height: pipe.height,
+            OuterDia: pipe.outerDiameter, InnerDia: pipe.innerDiameter, Weight: pipe.weight, Thickness: pipe.thickness,
+            AbsoluteAzimuth: pipe.absoluteAzimuth, AdjacentForeignPipeDistance: pipe.adjacentForeignPipeDistance,
+        })) if (value !== undefined) values[key] = value;
+        if (pipe.yaw !== undefined || pipe.pitch !== undefined || pipe.roll !== undefined) omittedDetails = true;
+        const entries = byMount.get(pipe.mountId) || [];
+        for (const id of pipe.members) {
+            const member = members.get(id)!;
+            const attrs: Record<string, AttributeValue> = {
+                ID: member.id, RefID: pipe.id, MountPipePropertyID: pipe.id,
+                StartNodeID: member.startNodeId, EndNodeID: member.endNodeId, Label: member.label,
+                SectionID: member.sectionId ?? DEFAULT_SECTION_ID,
+            };
+            if (member.sourceElementId !== undefined) attrs.SourceAppElementId = member.sourceElementId;
+            if (member.betaAngleDegrees !== undefined || member.materialId !== undefined || member.startRelease !== undefined ||
+                member.endRelease !== undefined || member.tag !== undefined || member.sourceAttributes !== undefined) omittedDetails = true;
+            entries.push(element("MountPipeMember", mapped(undefined, attrs)));
+        }
+        byMount.set(pipe.mountId, entries);
+        return element("MountPipeProperty", mapped(undefined, values));
+    });
+    warnings.push("Mount pipe dimensions and elevation units are unconfirmed; values are written unchanged. Verify calculated endpoints and units before use.");
+    if (omittedDetails) warnings.push("Mount pipe orientation or member details cannot be represented in OTXML and remain in Common X.");
+    return [element("MountPipesProperties", {}, properties),
+        element("MountPipes", {}, [...byMount].map(([id, entries]) => element("Mount", { ID: id }, entries)))];
 }
 
 function serializeMonopole(data: CommonData, warnings: string[]): string {
@@ -255,6 +304,7 @@ function serializeMonopole(data: CommonData, warnings: string[]): string {
         element("PoleProperties", {}, poles.map(poleProperty)), ...poleElements,
         ...(radCenterElements.length ? [element("RadCenterProperties", {}, radCenterElements)] : []),
         ...mountElements(data, radCenterElements, warnings),
+        ...mountPipeElements(data, warnings),
         ...(sections.length ? [element("Sections", {}, sections)] : []),
     ]);
 }
@@ -288,7 +338,7 @@ export function serialize(data: CommonData, warnings: string[] = []): string {
     const radCenterElements = data.mounts?.length ? radCenters(data, warnings) : [];
     const elements = [sectionTable, ...materialTable, nodeTable, panelProperties, ...panels, projectElement, towerElement,
         ...(radCenterElements.length ? [element("RadCenterProperties", {}, radCenterElements)] : []),
-        ...mountElements(data, radCenterElements, warnings)];
+        ...mountElements(data, radCenterElements, warnings), ...mountPipeElements(data, warnings)];
     return documentXml(elements);
 }
 

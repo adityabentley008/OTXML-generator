@@ -121,6 +121,11 @@ rad centers are linked when their elevations can be recovered. An unavailable
 rad center is omitted with a warning. Mount types are passed through as
 provided, including platform, standoff, sector frame, and T-arm types.
 
+For a partial SST export with no panels, `panels` may be empty when
+`towerInformation.partialExport` is `true`. Mounts and available nodes are
+written without inventing panels or sections; `NoofPanel` is zero and
+`SourcePanelCount` retains the declared count. Missing panels are reported.
+
 Mount dimensions with `unit: "unknown"` are written unchanged with a warning;
 confirm their units before use. Explicit member `sectionId` values must refer
 to existing sections. Missing mount section IDs and beta angles are omitted,
@@ -129,6 +134,23 @@ never defaulted. The generator warns when mount section IDs are missing:
 may fail without them**. XSD-valid OTXML alone does not guarantee a usable
 iModel. Source profile labels and other unmapped details remain in Common X;
 the generator does not calculate or invent mount section geometry.
+
+### Mount pipes
+
+Common X `1.1-draft` mount pipes are supported for SST and monopole towers.
+Each pipe references a parent mount and shared members and nodes. The generator
+writes `MountPipesProperties` and groups `MountPipeMember` entries under their
+mount in `MountPipes`; referenced endpoints are also included in `MountNodes`.
+Explicit section IDs must refer to existing sections. Missing pipe section IDs
+use `SectionID="1"` with a warning; section `1` must already exist in the
+input. This fallback is not a recovered assignment: verify that section `1`
+has the correct geometry for every pipe before rendering.
+
+Pipe dimensions and elevations are passed through unchanged with unconfirmed
+units. IFC-derived endpoints are approximated from mesh geometry; verify both
+geometry and units before use. Source yaw, pitch and roll are not reapplied
+and cannot be represented in the pipe schema. XSD validity alone does not
+guarantee the resulting iModel matches the source.
 
 ### Support groups
 

@@ -20,6 +20,7 @@ export function supportMembers(data: CommonData): Member[] {
     }
     for (const pole of data.poles || []) visit(pole.memberGroups);
     for (const mount of data.mounts || []) visit(mount.memberGroups);
+    for (const pipe of data.mountPipes || []) visit(pipe.memberGroups);
     for (const member of data.members) visit(member.memberGroups);
     return data.members.filter((member) => ids.has(member.id));
 }

@@ -16,9 +16,12 @@ export function generateOtxml(data: unknown, options: { pythonExecutable?: strin
     validateOtxml(xml, options.pythonExecutable, monopole ? "monopole" : "sst");
     const ignoredSupports = new Set(supportMembers(data).map((member) => member.id));
     const mountIds = new Set((data.mounts || []).reduce<string[]>((all, mount) => all.concat(mount.members), []));
+    const pipeIds = new Set((data.mountPipes || []).reduce<string[]>((all, pipe) => all.concat(pipe.members), []));
     const mountMissing = data.members.filter((member) => mountIds.has(member.id) && member.sectionId === undefined).length;
     if (mountMissing) warnings.push(`${mountMissing} mount members have no SectionID; it was omitted. The connector needs valid section assignments to render these members.`);
-    const defaults = data.members.filter((member) => !ignoredSupports.has(member.id) && !mountIds.has(member.id) && member.sectionId === undefined).length;
+    const pipeMissing = data.members.filter((member) => pipeIds.has(member.id) && member.sectionId === undefined).length;
+    if (pipeMissing) warnings.push(`Used default SectionID="${DEFAULT_SECTION_ID}" for ${pipeMissing} mount pipe members with no section assignment; verify section geometry against the source before rendering.`);
+    const defaults = data.members.filter((member) => !ignoredSupports.has(member.id) && !mountIds.has(member.id) && !pipeIds.has(member.id) && member.sectionId === undefined).length;
     if (defaults && monopole) warnings.push(`${defaults} pole members have no section assignment; SectionID was omitted rather than invented.`);
     if (defaults && !monopole) warnings.push(`Used default SectionID="${DEFAULT_SECTION_ID}" for ${defaults} members with no section assignment; these are not recovered sections.`);
     if (!monopole && data.panels!.length !== data.towerInformation.declaredPanelCount) {

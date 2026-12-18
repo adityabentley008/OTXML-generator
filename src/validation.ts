@@ -66,7 +66,7 @@ function propertySets(value: unknown, path: string): void {
 }
 
 export function validateCommonData(value: unknown, warnings: string[] = []): asserts value is CommonData {
-    const root = object(value, "data", ["schemaVersion", "source", "units", "coordinateSystem", "projectData", "towerInformation", "panels", "poles", "mounts", "nodes", "members", "sections", "materials", "notes"]);
+    const root = object(value, "data", ["schemaVersion", "source", "units", "coordinateSystem", "projectData", "towerInformation", "panels", "poles", "mounts", "mountPipes", "nodes", "members", "sections", "materials", "notes"]);
     const draft11 = root.schemaVersion === "1.1-draft";
     if (!draft11 && root.schemaVersion !== "1.0-draft") throw new Error("Unsupported schemaVersion; expected 1.0-draft or 1.1-draft.");
     const towerInput = root.towerInformation;
@@ -74,12 +74,14 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
         typeof (towerInput as Obj).type === "string" && ((towerInput as Obj).type as string).toLowerCase() === "monopole";
     if (monopole && !draft11) throw new Error("Monopoles require schemaVersion 1.1-draft.");
     if (!draft11 && root.mounts !== undefined) throw new Error("Mounts require schemaVersion 1.1-draft.");
+    if (!draft11 && root.mountPipes !== undefined) throw new Error("MountPipes require schemaVersion 1.1-draft.");
     if (!monopole && root.poles !== undefined) throw new Error("poles are only supported for monopole towers.");
     if (monopole && root.panels !== undefined && list(root.panels, "panels").length) throw new Error("Monopole towers cannot contain panels.");
     const metadataKeys = draft11 ? ["propertySets", "memberGroups"] : [];
     const usages: string[] = [];
     const poleUsages = new Set<string>();
     const mountUsages = new Set<string>();
+    const pipeUsages = new Set<string>();
     const supportUsages = new Set<string>();
     let omittedMetadata = false;
     function inspectMetadata(owner: Obj, path: string, allowPlanGroups = false, insideSupport = false): number {
@@ -172,7 +174,7 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
     }
     attributes(tower.sourceAttributes, "towerInformation.sourceAttributes");
 
-    const ids: Record<string, string[]> = { panels: [], poles: [], mounts: [], nodes: [], members: [], sections: [] };
+    const ids: Record<string, string[]> = { panels: [], poles: [], mounts: [], mountPipes: [], nodes: [], members: [], sections: [] };
     for (const [index, raw] of (monopole ? [] : list(root.panels, "panels")).entries()) {
         const path = `panels[${index}]`;
         const p = object(raw, path, ["id", "label", "height", "topWidth", "bottomWidth", "topElevation", "bottomElevation", "faceBracing", "planBracing", "hipBracing", "numberOfSegments", "weight", "legs", "faces", "sourceAttributes", ...metadataKeys, ...(draft11 ? ["faceBracingPropertySets"] : [])]);
@@ -263,6 +265,31 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
             mountUsages.add(id as string);
         }
     }
+    if (root.mountPipes !== undefined) for (const [index, raw] of list(root.mountPipes, "mountPipes").entries()) {
+        const path = `mountPipes[${index}]`;
+        const strings = ["sourceElementId", "name", "manufacturer", "modelName", "location", "type", "classification",
+            "allocation", "lrOrdinalNumber", "antennaRefId", "antennaNames", "faceRef", "face", "antennaOrientation",
+            "adjacentForeignPipe", "materialName"];
+        const numbers = ["elevation", "lateralOffset", "verticalOffset", "horizontalOffset", "topElevation", "bottomElevation",
+            "height", "outerDiameter", "innerDiameter", "weight", "thickness", "absoluteAzimuth",
+            "adjacentForeignPipeDistance", "yaw", "pitch", "roll"];
+        const pipe = object(raw, path, ["id", "label", "sourceIfcId", "mountId", "members", ...strings, ...numbers, ...metadataKeys]);
+        fields(pipe, path, ["id", "label", "sourceIfcId", "mountId"], []);
+        if (!ids.mounts.includes(pipe.mountId as string)) throw new Error(`${path} references a missing mount.`);
+        for (const key of strings) if (pipe[key] !== undefined) text(pipe[key], `${path}.${key}`, true);
+        for (const key of numbers) if (pipe[key] !== undefined && (typeof pipe[key] !== "number" || !Number.isFinite(pipe[key]))) {
+            throw new Error(`${path}.${key} must be a finite number.`);
+        }
+        inspectMetadata(pipe, path);
+        ids.mountPipes.push(pipe.id as string);
+        const refs = list(pipe.members, `${path}.members`);
+        if (!refs.length) throw new Error(`${path}.members must contain at least one mount pipe member.`);
+        for (const id of refs) {
+            text(id, `${path}.members`);
+            usages.push(id as string);
+            pipeUsages.add(id as string);
+        }
+    }
     const nodeValues = new Map<string, { node: Obj; path: string }>();
     for (const [index, raw] of list(root.nodes, "nodes").entries()) {
         const path = `nodes[${index}]`;
@@ -314,7 +341,7 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
         }
     }
     const members = list(root.members, "members");
-    if (monopole || mountUsages.size) {
+    if (monopole || mountUsages.size || pipeUsages.size) {
         const present = new Set<string>();
         for (const raw of members) {
             if (typeof raw === "object" && raw !== null && !Array.isArray(raw) && typeof (raw as Obj).id === "string") {
@@ -323,6 +350,7 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
         }
         for (const id of poleUsages) if (!present.has(id)) throw new Error(`Missing referenced member ${id}.`);
         for (const id of mountUsages) if (!present.has(id)) throw new Error(`Missing referenced member ${id}.`);
+        for (const id of pipeUsages) if (!present.has(id)) throw new Error(`Missing referenced member ${id}.`);
     }
     for (const [index, raw] of members.entries()) {
         const path = `members[${index}]`;
@@ -336,10 +364,11 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
         fields(member, path, ["startNodeId", "endNodeId", "label"], []);
         const poleMember = monopole && poleUsages.has(member.id as string);
         const mountMember = mountUsages.has(member.id as string);
-        if ((!(poleMember || mountMember) || member.betaAngleDegrees !== undefined) && (typeof member.betaAngleDegrees !== "number" || !Number.isFinite(member.betaAngleDegrees))) {
+        const pipeMember = pipeUsages.has(member.id as string);
+        if ((!(poleMember || mountMember || pipeMember) || member.betaAngleDegrees !== undefined) && (typeof member.betaAngleDegrees !== "number" || !Number.isFinite(member.betaAngleDegrees))) {
             throw new Error(`${path}.betaAngleDegrees must be a finite number.`);
         }
-        if (member.sourceKind !== undefined && member.sourceKind !== (mountMember ? "mount" : poleMember ? "pole" : undefined)) throw new Error(`${path}.sourceKind does not match its hierarchy.`);
+        if (member.sourceKind !== undefined && member.sourceKind !== (pipeMember ? "mountPipe" : mountMember ? "mount" : poleMember ? "pole" : undefined)) throw new Error(`${path}.sourceKind does not match its hierarchy.`);
         for (const key of ["memberType", "typeOfMember", "windDescription", "sectionName", "sectionProfile", "materialName"]) {
             if (member[key] !== undefined) {
                 if (!mountMember) throw new Error(`${path}.${key} is only supported for mount members.`);
@@ -364,14 +393,14 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
             }
         }
         if (!nodeIds.has(member.startNodeId as string) || !nodeIds.has(member.endNodeId as string)) throw new Error(`${path} references a missing node.`);
-        if (mountMember) for (const id of [member.startNodeId as string, member.endNodeId as string]) {
+        if (mountMember || pipeMember) for (const id of [member.startNodeId as string, member.endNodeId as string]) {
             const { node, path: nodePath } = nodeValues.get(id)!;
             for (const key of ["x", "y", "z"]) if (typeof node[key] !== "number" || !Number.isFinite(node[key])) {
                 throw new Error(`${nodePath}.${key} must be a finite number.`);
             }
         }
-        if ((poleMember || mountMember) && member.startNodeId === member.endNodeId) throw new Error(`${path} has identical ${poleMember ? "pole" : "mount"} endpoints.`);
-        if (member.sectionId === undefined && !poleMember && !mountMember) {
+        if ((poleMember || mountMember || pipeMember) && member.startNodeId === member.endNodeId) throw new Error(`${path} has identical ${pipeMember ? "mount pipe" : poleMember ? "pole" : "mount"} endpoints.`);
+        if (member.sectionId === undefined && (pipeMember || (!poleMember && !mountMember))) {
             if (!sectionIds.has(DEFAULT_SECTION_ID)) throw new Error(`${path}.sectionId is missing and default section ${DEFAULT_SECTION_ID} is not defined.`);
         } else if (member.sectionId !== undefined && !sectionIds.has(member.sectionId as string)) throw new Error(`${path} references a missing section.`);
         ids.members.push(member.id as string);
@@ -381,8 +410,9 @@ export function validateCommonData(value: unknown, warnings: string[] = []): ass
     const memberIds = new Set(ids.members);
     const referenced = new Set(usages);
     for (const id of usages) if (!memberIds.has(id)) throw new Error(`Missing referenced member ${id}.`);
-    for (const id of ids.members) if (!referenced.has(id)) throw new Error(`Member ${id} is not referenced by a ${monopole ? "pole" : "panel"} or mount.`);
-    if (!monopole && (!ids.panels.length || ids.panels.length > (tower.declaredPanelCount as number))) throw new Error("Panel count is empty or exceeds declaredPanelCount.");
+    for (const id of ids.members) if (!referenced.has(id)) throw new Error(`Member ${id} is not referenced by a ${monopole ? "pole" : "panel"}, mount or mount pipe.`);
+    if (!monopole && ((!ids.panels.length && !(draft11 && tower.partialExport === true)) ||
+        ids.panels.length > (tower.declaredPanelCount as number))) throw new Error("Panel count is empty or exceeds declaredPanelCount.");
     if (!monopole && tower.partialExport === true && ids.panels.length >= (tower.declaredPanelCount as number)) throw new Error("partialExport requires fewer panels than declaredPanelCount.");
     if (root.notes !== undefined) for (const note of list(root.notes, "notes")) text(note, "notes entry", true);
     if (supportUsages.size) warnings.push(`Ignored ${supportUsages.size} support members and their support-only nodes; support output is disabled pending schema decisions.`);

@@ -79,6 +79,111 @@ function mountSample(monopole = false) {
     return data;
 }
 
+function pipeSample(monopole = false) {
+    const data = mountSample(monopole);
+    if (monopole) data.sections.push({ id: "1", shape: "HollowCircleProfile", dimensions: { Radius: 1.1875, WallThickness: 0.154 } });
+    data.nodes.push({ id: "pipe-node", x: 2, y: 3, z: 4 });
+    data.mountPipes = [
+        { id: "4", label: "Pipe2STD", sourceIfcId: "400", mountId: "mount1", name: "MountPipe_4",
+            outerDiameter: 2.375, innerDiameter: 2.067, thickness: 0.154, height: 96.36,
+            type: "", antennaRefId: "", sourceElementId: "pipe-property-source", yaw: 10, members: ["pipe-member-1"] },
+        { id: "5", label: "Pipe2STD", sourceIfcId: "500", mountId: "mount1", members: ["pipe-member-2"] },
+    ];
+    data.members.push(
+        { id: "pipe-member-1", sourceKind: "mountPipe", label: "Pipe", startNodeId: "mount-node",
+            endNodeId: "pipe-node", sourceElementId: "pipe-source" },
+        { id: "pipe-member-2", sourceKind: "mountPipe", label: "Pipe", startNodeId: "pipe-node",
+            endNodeId: data.nodes[0].id, sectionId: data.members.at(-1).sectionId },
+    );
+    return data;
+}
+
+test("generates mounts-only partial SST without inventing panels or sections", () => {
+    const data = mountSample();
+    const mountMembers = new Set(data.mounts.flatMap((mount) => mount.members));
+    data.members = data.members.filter((member) => mountMembers.has(member.id));
+    data.panels = [];
+    data.sections = [];
+    data.materials = [];
+    data.towerInformation.partialExport = true;
+    delete data.members[1].sectionId;
+    const before = JSON.stringify(data);
+    const result = generateOtxml(data);
+    const tree = parse(result.xml);
+    assert.equal(JSON.stringify(data), before);
+    assert.equal(find(tree, "TowerInformation").attributes.NoofPanel, "0");
+    assert.equal(find(tree, "TowerInformation").attributes.SourcePanelCount, String(data.towerInformation.declaredPanelCount));
+    assert.equal(find(tree, "TowerInformation").attributes.PartialExport, "True");
+    assert.equal((find(tree, "PanelProperties").elements || []).length, 0);
+    assert.equal(find(tree, "Panel"), undefined);
+    assert.equal((find(tree, "Sections").elements || []).length, 0);
+    assert.equal(find(tree, "MountProperties").elements.length, 2);
+    const members = find(tree, "Mounts").elements.flatMap((mount) => mount.elements || []);
+    assert.equal(members.length, 2);
+    assert(members.every((member) => member.attributes.SectionID === undefined));
+    assert(result.warnings.some((warning) => warning.includes("2 mount members have no SectionID")));
+    assert(result.warnings.some((warning) => warning.includes("contains 0")));
+    delete data.towerInformation.partialExport;
+    assert.throws(() => generateOtxml(data), /Panel count is empty/);
+});
+
+for (const monopole of [false, true]) test(`generates ${monopole ? "monopole" : "SST"} mount pipes using shared nodes`, () => {
+    const data = pipeSample(monopole);
+    const before = JSON.stringify(data);
+    const result = generateOtxml(data);
+    const tree = parse(result.xml);
+    assert.equal(JSON.stringify(data), before);
+    const properties = find(tree, "MountPipesProperties").elements;
+    assert.deepEqual(properties[0].attributes, {
+        ID: "4", Label: "Pipe2STD", ComponentName: "MountPipe", MountRefId: "mount1",
+        Name: "MountPipe_4", Type: "", AntennaRefId: "", SourceAppElementId: "pipe-property-source",
+        Height: "96.36", OuterDia: "2.375", InnerDia: "2.067", Thickness: "0.154",
+    });
+    const mounts = find(tree, "MountPipes").elements;
+    assert.equal(mounts.length, 1);
+    assert.equal(mounts[0].attributes.ID, "mount1");
+    assert.deepEqual(mounts[0].elements[0].attributes, {
+        ID: "pipe-member-1", RefID: "4", MountPipePropertyID: "4",
+        StartNodeID: "mount-node", EndNodeID: "pipe-node", Label: "Pipe", SectionID: "1", SourceAppElementId: "pipe-source",
+    });
+    assert.equal(mounts[0].elements[1].attributes.SectionID, data.members.at(-1).sectionId);
+    assert.equal(find(tree, "MountNodes").elements.filter((node) => node.attributes.ID === "pipe-node").length, 1);
+    assert(find(tree, "Nodes").elements.some((node) => node.attributes.ID === "pipe-node"));
+    assert(result.warnings.some((warning) => warning.includes('default SectionID="1" for 1 mount pipe')));
+    assert(result.warnings.some((warning) => warning.includes("units are unconfirmed")));
+    assert(result.warnings.some((warning) => warning.includes("orientation")));
+    assert(!result.warnings.some((warning) => warning.includes("members with no section assignment; these are not recovered sections")));
+    if (monopole) assert.deepEqual(tree.elements.map((entry) => entry.name),
+        ["ProjectData", "TowerInformation", "Nodes", "PoleProperties", "Pole", "RadCenterProperties",
+            "MountProperties", "Mounts", "MountNodes", "MountPipesProperties", "MountPipes", "Sections"]);
+});
+
+test("validates mount pipe ownership, nodes and properties", () => {
+    const cases = [
+        [(d) => { d.schemaVersion = "1.0-draft"; delete d.mounts; }, /MountPipes require/],
+        [(d) => { d.mountPipes[1].id = d.mountPipes[0].id; }, /Duplicate mountPipes ID/],
+        [(d) => { d.mountPipes[0].mountId = "missing"; }, /missing mount/],
+        [(d) => { d.mountPipes[0].members = []; }, /at least one mount pipe member/],
+        [(d) => { d.mountPipes[0].members = ["missing"]; }, /Missing referenced member/],
+        [(d) => { d.mountPipes[1].members.push("pipe-member-1"); }, /Duplicate member reference/],
+        [(d) => { d.mountPipes[0].members.push("mount-member-1"); }, /sourceKind does not match|Duplicate member reference/],
+        [(d) => { d.members.at(-2).endNodeId = "missing"; }, /missing node/],
+        [(d) => { d.members.at(-2).endNodeId = d.members.at(-2).startNodeId; }, /identical mount pipe endpoints/],
+        [(d) => { d.members.at(-2).sectionId = "missing"; }, /missing section/],
+        [(d) => { d.sections = d.sections.filter((section) => section.id !== "1"); }, /default section 1 is not defined|missing section/],
+        [(d) => { d.mountPipes[0].outerDiameter = Infinity; }, /outerDiameter must be a finite number/],
+        [(d) => { d.nodes.at(-1).x = NaN; }, /x must be a finite number/],
+    ];
+    for (const [mutate, error] of cases) {
+        const data = pipeSample();
+        mutate(data);
+        assert.throws(() => generateOtxml(data), error);
+    }
+    const data = pipeSample(true);
+    data.sections = data.sections.filter((section) => section.id !== "1");
+    assert.throws(() => generateOtxml(data), /default section 1 is not defined/);
+});
+
 for (const monopole of [false, true]) test(`generates ${monopole ? "monopole" : "SST"} mount properties, members and shared nodes`, () => {
     const data = mountSample(monopole);
     const before = JSON.stringify(data);
